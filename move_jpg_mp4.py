@@ -13,7 +13,7 @@ from shutil import move
 
 DRY_RUN = "--dry-run" in sys.argv  # python3 move_jpg_mp4.py --dry-run
 
-path = "/mnt/c/2025/"
+path = "/mnt/c/2026/"
 
 used_dsts = set()
 

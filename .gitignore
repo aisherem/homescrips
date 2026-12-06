@@ -127,3 +127,6 @@ dmypy.json
 
 # Pyre type checker
 .pyre/
+
+# Лог переименования медиафайлов (rename_files_jpg_mp4.py)
+rename_files.log
