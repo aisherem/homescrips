@@ -1,148 +1,223 @@
-# создание пути
-import pathlib
-from pprint import pprint
-from PIL import Image
-from os import listdir
-from os.path import isfile, join
+"""Переименовывает медиафайлы в папке `path` по дате съёмки.
+
+- jpg/jpeg: дата/время из EXIF (DateTimeOriginal) + суффикс камеры (a51, iph15...);
+- VID_*.mp4: дата из имени файла VID_YYYYMMDD_HHMMSS[_суффикс];
+- прочие mp4: нормализация старых и PXL-форматов имени;
+- mov: дата из метаданных (exiftool, если установлен), иначе разбор имени файла.
+
+Целевое имя: "YYYY-MM-DD HH-MM-SS[_камера][ суффикс].расширение".
+Повторный запуск безопасен (идемпотентен), коллизии получают суффикс -1, -2...
+Запуск: python3 rename_files_jpg_mp4.py [--dry-run]
+"""
+
 import os
-from datetime import datetime, timedelta
+import re
+import subprocess
+import sys
+from datetime import datetime
 
-source_name = "" # Имя фотоаппрата/телефона
+from PIL import Image
 
-# os.rename('a.txt', 'b.kml')
+DRY_RUN = "--dry-run" in sys.argv  # python3 rename_files_jpg_mp4.py --dry-run
 
-def transformdate(data):
-    # 2021:12:29 14:07:22
-    return  (data.replace(":", "-"))
+path = "/mnt/c/2026-1/"
 
-def sdvig_vremeni(date_string, operation, shift_t):
-    date_format = "%Y:%m:%d %H:%M:%S"
-    try:
-        dt_object = datetime.strptime(date_string, date_format)
-    except ValueError as e:
-        print(f"Ошибка при парсинге даты: {e}")
-        print("Убедитесь, что формат строки '%Y:%m:%d %H:%M:%S' соответствует вашей дате.")
+CAMERAS = {
+    "SM-A515F": "a51",
+    "SM-A505FM": "a50",
+    "iPhone 7": "iph7",
+    "iPhone 8": "iph8",
+    "iPhone 11 Pro": "iph11",
+    "iPhone 13": "iph13",
+    "iPhone 15": "iph15",
+    "SM-A325F": "a32",
+    "CH7n": "c18p",
+    "CK7n": "c20p",
+}
+
+used_names = set()
+
+
+def fmt_date(d):
+    # 20260115 -> 2026-01-15
+    return f"{d[0:4]}-{d[4:6]}-{d[6:8]}"
+
+
+def fmt_time(t):
+    # 140550 -> 14-05-50
+    return f"{t[0:2]}-{t[2:4]}-{t[4:6]}"
+
+
+def as_text(value):
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
+
+
+def detect_source(camera):
+    for key, value in CAMERAS.items():
+        if key in camera:
+            return value
+    return ""
+
+
+def unique_target(base, ext, current):
+    name = f"{base}{ext}"
+    if name == current:
         return None
-    time_delta = timedelta(seconds=shift_t)
-    if operation == "+":
-        new_dt_object = dt_object + time_delta
-    else:
-        new_dt_object = dt_object - time_delta
-    new_date_string = new_dt_object.strftime(date_format)
+    full = os.path.join(path, name)
+    current_full = os.path.join(path, current)
+    count = 1
+    while name in used_names or os.path.exists(full):
+        if name not in used_names and os.path.samefile(full, current_full):
+            return None
+        name = f"{base}-{count}{ext}"
+        full = os.path.join(path, name)
+        count += 1
+    used_names.add(name)
+    return name
 
-    return new_date_string
 
-path = "/mnt/c/PHOTO/"
-path = "/mnt/c/2025/"
-path = "/mnt/c/2026-07-29/"
+def do_rename(current, base, ext):
+    target = unique_target(base, ext, current)
+    if target is None:
+        print(f"{current} - > (уже переименовано)")
+        return
+    if DRY_RUN:
+        print(f"{current} - > {target} (dry-run)")
+        return
+    try:
+        os.rename(os.path.join(path, current), os.path.join(path, target))
+    except OSError as e:
+        print(f"{current}: ошибка переименования: {e}")
+        return
+    print(f"{current} - > {target}")
 
-onlyfiles = [f for f in listdir(path) if isfile(join(path, f))] #Создание списка файлов
 
-list_jpg = [] # создание jpg списка файлов
-list_mp4 = [] # создание mp4 списка файлов
-list_mp4_2 = [] # создание mp4 списка файлов
-list_mov = [] # создание mp4 списка файлов
+onlyfiles = sorted(
+    f for f in os.listdir(path) if os.path.isfile(os.path.join(path, f))
+)
+
+list_jpg = []
+list_mp4 = []
+list_mp4_2 = []
+list_mov = []
 
 for f in onlyfiles:
-    if f.endswith(".jpg") or f.endswith(".JPG") or  f.endswith(".jpeg"):
+    low = f.lower()
+    if low.endswith((".jpg", ".jpeg")):
         list_jpg.append(f)
-    elif f.startswith('VID_') and f.endswith('.mp4'):
+    elif low.startswith("vid_") and low.endswith(".mp4"):
         list_mp4.append(f)
-    elif f.endswith('.mp4'):
+    elif low.endswith(".mp4"):
         list_mp4_2.append(f)
-    elif f.endswith('.mov'):
+    elif low.endswith(".mov"):
         list_mov.append(f)
 
-
 for f in list_jpg:
-    im = Image.open(f"{path}{f}")
-    source_name = ""
-    # Протестировать ня скриншотах, так как они подписывались последним source_nameы
     try:
-        camera =  im._getexif()[272]
-        if 'SM-A515F' in camera: source_name = 'a51'
-        if 'SM-A505FM' in camera: source_name = 'a50'
-        if 'iPhone 7' in camera: source_name = 'iph7'
-        if 'iPhone 8' in camera: source_name = 'iph8'
-        if 'iPhone 11 Pro' in camera: source_name = 'iph11'
-        if 'iPhone 13' in camera: source_name = 'iph13'
-        if 'iPhone 15' in camera: source_name = 'iph15'
-        if 'SM-A325F' in camera: source_name = 'a32'
-        if 'CH7n' in camera: source_name = 'c18p'
-        if 'CK7n' in camera: source_name = 'c20p'
-    except: pass
-    # print(camera, source_name)
-    try: 
-        if im._getexif()[36867]:
-            data = im._getexif()[36867]
-            # data_shift = 86569
-            # data = sdvig_vremeni(data, "+", 86569)
-            data_new = transformdate(data)
-            if source_name: temp_file_name = f'{data_new}' + "_" + source_name
-            else: temp_file_name = f'{data_new}'
-            count = 1
-            data_new = str(temp_file_name)
-            while os.path.exists(f'{path}{data_new}.jpg'):
-                data_new = temp_file_name + "-" +str(count)
-                count += 1
-            os.rename (f"{path}{f}", f'{path}{data_new}.jpg')
-            print (f"{f} - > {data_new}.jpg")
-        else:
-            print (f'{f} has not exif')
-    except:
-        print (f'{f} has not exif')
+        with Image.open(os.path.join(path, f)) as im:
+            exif = im._getexif() or {}
+    except OSError as e:
+        print(f"{f}: не удалось открыть: {e}")
+        continue
+
+    source_name = detect_source(as_text(exif.get(272, "")))
+    dt_str = exif.get(36867)
+    if not dt_str:
+        print(f"{f} has not exif")
+        continue
+    try:
+        dt = datetime.strptime(as_text(dt_str), "%Y:%m:%d %H:%M:%S")
+    except ValueError:
+        print(f"{f}: неожиданный формат даты EXIF: {dt_str}")
+        continue
+    base = dt.strftime("%Y-%m-%d %H-%M-%S")
+    if source_name:
+        base = f"{base}_{source_name}"
+    do_rename(f, base, ".jpg")
+
 for f in list_mp4:
-    # VID_20211229_140550.mp4 
-    f1 = f.split(".")[0]
-    filename = f1.split("_")
-    if len(filename) == 3:
-        _, d, t = filename
-        add = None
-    elif len(filename) == 4:
-         _, d, t, add = filename
-    date = d[0]+d[1]+d[2]+d[3] + "-" + d[4]+d[5] + "-" + d[6]+d[7] 
-    time = t[0]+t[1] + "-" + t[2]+d[3] + "-" + t[4] + t[5]
+    # VID_20211229_140550[_add].mp4
+    stem, _ = os.path.splitext(f)
+    m = re.match(r"^VID_(\d{8})_(\d{6})(?:_(.+))?$", stem)
+    if not m:
+        print(f"{f}: неожиданный формат имени, пропуск")
+        continue
+    base = f"{fmt_date(m.group(1))} {fmt_time(m.group(2))}"
+    add = m.group(3)
     if add:
-        temp_file_name =  f'{date} {time} {add}'
-    else:
-        temp_file_name =  f'{date} {time}'
-    count = 1
-    data_new = str(temp_file_name)
-    while os.path.exists(f'{path}{data_new}.mp4'):
-        data_new = temp_file_name + "-" +str(count)
-        count += 1
-    os.rename (f"{path}{f}", f'{path}{data_new}.mp4')
-    print (f"{f} - > {data_new}.mp4")
+        base = f"{base} {add}"
+    do_rename(f, base, ".mp4")
 
 for f in list_mp4_2:
-    # VID_20211229_140550.mp4 
-    f1 = f.split(".")[0]
-    if "None" in f1:
-        print(f1)
-        date, time, n = f1.split()
-        temp_file_name =  f'{date} {time}'
-    elif "_" in f1:
-        d, t, *num = f1.split("_")
-        date = d[0]+d[1]+d[2]+d[3] + "-" + d[4]+d[5] + "-" + d[6]+d[7] 
-        time = t[0]+t[1] + "-" + t[2]+d[3] + "-" + t[4] + t[5]
-        temp_file_name =  f'{date} {time}'
-    count = 1
-    data_new = str(temp_file_name)
-    while os.path.exists(f'{path}{data_new}.mp4'):
-        data_new = temp_file_name + "-" +str(count)
-        count += 1
-    os.rename (f"{path}{f}", f'{path}{data_new}.mp4')
-    print (f"{f} - > {data_new}.mp4")
+    # 2026-01-15 14-05-50[ None| N].mp4, 20260115_140550[_num].mp4, PXL_20260115_140550.mp4
+    stem, _ = os.path.splitext(f)
+    m = re.match(r"^(\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2})\s+None$", stem)
+    if m:
+        do_rename(f, m.group(1), ".mp4")
+        continue
+    if re.fullmatch(
+        r"\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}(?:-\d+)?(?:\s+\S+)*", stem
+    ):
+        print(f"{f} - > (уже переименовано)")
+        continue
+    m = re.match(r"^(?:PXL_)?(\d{8})_(\d{6})(?:_(.+))?$", stem)
+    if m:
+        base = f"{fmt_date(m.group(1))} {fmt_time(m.group(2))}"
+        add = m.group(3)
+        if add and add != "None":
+            base = f"{base} {add}"
+        do_rename(f, base, ".mp4")
+        continue
+    print(f"{f}: неожиданный формат имени, пропуск")
 
 for f in list_mov:
+    file_path = os.path.join(path, f)
+
+    # Получаем дату съёмки из метаданных (exiftool), иначе разбираем имя файла
+    date_time = ""
+    try:
+        for tag in ("-DateTimeOriginal", "-CreateDate"):
+            result = subprocess.run(
+                ["exiftool", "-s3", tag, file_path],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            lines = result.stdout.strip().splitlines()
+            if lines:
+                date_time = lines[0][:19]
+                break
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        pass
+
+    if date_time:
+        try:
+            dt = datetime.strptime(date_time, "%Y:%m:%d %H:%M:%S")
+            do_rename(f, dt.strftime("%Y-%m-%d %H-%M-%S"), ".mov")
+            continue
+        except ValueError:
+            pass
+
+    # Проверяем исходный формат имени:
     # 2025-01-04 13.16.44.mov
-    # f1 = f.split(".m")[0]
-    temp_file_name = f.replace(".", "-")
-    temp_file_name = temp_file_name.replace("-mov", ".MOV")
-    count = 1
-    data_new = str(temp_file_name)
-    while os.path.exists(f'{path}{data_new}'):
-        data_new = temp_file_name + "-" +str(count)
-        count += 1
-    os.rename (f"{path}{f}", f'{path}{data_new}')
-    print (f"{f} - > {data_new}")
+    stem, _ = os.path.splitext(f)
+
+    m = re.match(r"^(\d{4}-\d{2}-\d{2}) (\d{2})\.(\d{2})\.(\d{2})$", stem)
+
+    if m:
+        do_rename(
+            f,
+            f"{m.group(1)} {m.group(2)}-{m.group(3)}-{m.group(4)}",
+            ".mov"
+        )
+        continue
+
+    # Проверяем, не переименован ли файл ранее:
+    # 2025-01-04 13-16-44.mov
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}(?:-\d+)?", stem):
+        print(f"{f} - > (уже переименовано)")
+        continue
+
+    print(f"{f}: неожиданный формат имени, пропуск")

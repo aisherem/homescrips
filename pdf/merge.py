@@ -1,4 +1,11 @@
 #!/usr/bin/env python
+"""Склеивает все PDF-файлы из папки скрипта в один документ на stdout.
+
+Берёт список файлов, лежащих рядом со скриптом, конкатенирует их страницы
+через PdfFileReader/PdfFileWriter и пишет результат в stdout
+(на Windows stdout переключается в бинарный режим).
+Запуск: python3 merge.py > result.pdf
+"""
 import sys
 from PyPDF2 import PdfFileReader, PdfFileWriter
 
